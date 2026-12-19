@@ -67,7 +67,7 @@ jobs:
         run: |
           set -euo pipefail
           cfg=mbedtls/tf-psa-crypto/include/psa/crypto_config.h
-          sed -i -E 's|^//(#define MBEDTLS_THREADING_(C|ALT))[[:space:]]*$|\1|' "$cfg"
+          sed -i -E 's@^//(#define MBEDTLS_THREADING_(C|ALT))[[:space:]]*$@\1@' "$cfg"
           test "$(grep -cE '^#define MBEDTLS_THREADING_(C|ALT)$' "$cfg")" = 2
 
       - name: Build Crypto++
