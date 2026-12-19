@@ -32,6 +32,12 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Report failing commands as annotations
+        run: |
+          f="$(cygpath -u "$RUNNER_TEMP")/trap-errors.sh"
+          echo "trap 'echo \"::error title=Command failed::\$BASH_COMMAND\"' ERR" > "$f"
+          echo "BASH_ENV=$f" >> "$GITHUB_ENV"
+
       - name: Set up the MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -52,7 +58,10 @@ jobs:
           # symbolic links occur only in examples and cannot always be created on Windows
           python -c "import tarfile; t = tarfile.open('build/mbedtls.tar.bz2'); t.extractall('build', [m for m in t.getmembers() if not (m.issym() or m.islnk())])"
           # merge into the existing folder, keeping eMule's threading_alt.h
-          cp -rn build/mbedtls-4.2.0/. mbedtls/
+          alt=mbedtls/tf-psa-crypto/include/mbedtls/threading_alt.h
+          cp "$alt" build/threading_alt.h
+          cp -r build/mbedtls-4.2.0/. mbedtls/
+          cp build/threading_alt.h "$alt"
 
       - name: Configure Mbed TLS for eMule
         run: |
