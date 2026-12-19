@@ -261,27 +261,18 @@ BOOL CPPgConnection::OnApply()
 	u = GetDlgItemInt(IDC_MAXSOURCEPERFILE, NULL, FALSE);
 	thePrefs.maxsourceperfile = (u > INT_MAX ? 1 : u);
 
-	bool bRestartApp = false;
-
 	u = GetDlgItemInt(IDC_PORT, NULL, FALSE);
 	uint16 nNewPort = (uint16)(u > _UI16_MAX ? 0 : u);
-	if (nNewPort && nNewPort != thePrefs.port) {
+	if (nNewPort)
 		thePrefs.port = nNewPort;
-		if (theApp.IsPortchangeAllowed())
-			theApp.listensocket->Rebind();
-		else
-			bRestartApp = true;
-	}
 
 	u = GetDlgItemInt(IDC_UDPPORT, NULL, FALSE);
-	nNewPort = (uint16)(u > _UI16_MAX ? 0 : u);
-	if (nNewPort != thePrefs.udpport) {
-		thePrefs.udpport = nNewPort;
-		if (theApp.IsPortchangeAllowed())
-			theApp.clientudp->Rebind();
-		else
-			bRestartApp = true;
-	}
+	thePrefs.udpport = (uint16)(u > _UI16_MAX ? 0 : u);
+
+	// the sockets are moved below, after the network settings have been applied;
+	// comparing with the bound ports also retries a port that failed before
+	const bool bPortsChanged = thePrefs.port != theApp.listensocket->GetConnectedPort()
+		|| thePrefs.udpport != theApp.clientudp->GetConnectedPort();
 
 	if (thePrefs.m_bshowoverhead != (IsDlgButtonChecked(IDC_SHOWOVERHEAD) != 0)) {
 		thePrefs.m_bshowoverhead = !thePrefs.m_bshowoverhead;
@@ -323,23 +314,31 @@ BOOL CPPgConnection::OnApply()
 	}
 	thePrefs.maxconnections = tempcon;
 
+	bool bUPnPEnabledNow = false;
 	if (thePrefs.IsUPnPEnabled() != (IsDlgButtonChecked(IDC_PREF_UPNPONSTART) != 0)) {
 		thePrefs.m_bEnableUPnP = !thePrefs.m_bEnableUPnP;
-		if (thePrefs.m_bEnableUPnP)
-			theApp.emuledlg->StartUPnP();
+		bUPnPEnabledNow = thePrefs.m_bEnableUPnP;
 		if (theApp.emuledlg->preferenceswnd->m_wndWebServer)
 			theApp.emuledlg->preferenceswnd->m_wndWebServer.SetUPnPState();
 	}
 
 	theApp.scheduler->SaveOriginals();
 
+	// apply new ports without restart; UPnP is restarted there if a port changed
+	const uint16 nTCPBefore = theApp.listensocket->GetConnectedPort();
+	const uint16 nUDPBefore = theApp.clientudp->GetConnectedPort();
+	CString strPortError;
+	if (bPortsChanged && !theApp.emuledlg->ApplyPortChange(&strPortError))
+		AfxMessageBox(strPortError, MB_ICONSTOP | MB_OK);
+	const bool bPortsMoved = theApp.listensocket->GetConnectedPort() != nTCPBefore
+		|| theApp.clientudp->GetConnectedPort() != nUDPBefore;
+	if (bUPnPEnabledNow && !bPortsMoved)
+		theApp.emuledlg->StartUPnP();
+
 	SetModified(FALSE);
 	LoadSettings();
 
 	theApp.emuledlg->ShowConnectionState();
-
-	if (bRestartApp)
-		LocMessageBox(IDS_NOPORTCHANGEPOSSIBLE, MB_OK, 0);
 
 	ChangePorts(2);	//"Test ports" button enable/disable
 

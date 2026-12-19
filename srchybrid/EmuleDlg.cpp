@@ -708,7 +708,7 @@ void CALLBACK CemuleDlg::StartupTimer(HWND /*hwnd*/, UINT /*uiMsg*/, UINT_PTR /*
 					LogError(LOG_STATUSBAR, _T("Failed to initialize download queue - Unknown exception"));
 					bError = true;
 				}
-				if (!theApp.listensocket->StartListening()) {
+				if (!theApp.listensocket->Rebind()) {
 					CString strError;
 					strError.Format(GetResString(IDS_MAIN_SOCKETERROR), thePrefs.GetPort());
 					LogError(LOG_STATUSBAR, _T("%s"), (LPCTSTR)strError);
@@ -716,7 +716,7 @@ void CALLBACK CemuleDlg::StartupTimer(HWND /*hwnd*/, UINT /*uiMsg*/, UINT_PTR /*
 						theApp.emuledlg->ShowNotifier(strError, TBN_IMPORTANTEVENT);
 					bError = true;
 				}
-				if (!theApp.clientudp->Create()) {
+				if (!theApp.clientudp->Rebind()) {
 					CString strError;
 					strError.Format(GetResString(IDS_MAIN_SOCKETERROR), thePrefs.GetUDPPort());
 					LogError(LOG_STATUSBAR, _T("%s"), (LPCTSTR)strError);
@@ -3465,6 +3465,91 @@ void CemuleDlg::StartUPnP(bool bReset, uint16 nForceTCPPort, uint16 nForceUDPPor
 		}
 	} else
 		ASSERT(0);
+}
+
+// Starts a new UPnP port mapping for the current ports, aborting any discovery
+// still in progress. Mappings of the previous ports are removed by the
+// implementation when the new discovery runs.
+void CemuleDlg::RestartUPnP()
+{
+	if (!thePrefs.IsUPnPEnabled() || theApp.m_pUPnPFinder == NULL)
+		return;
+
+	if (m_hUPnPTimeOutTimer != 0) {
+		VERIFY(::KillTimer(NULL, m_hUPnPTimeOutTimer));
+		m_hUPnPTimeOutTimer = 0;
+	}
+	try {
+		CUPnPImpl *impl = theApp.m_pUPnPFinder->GetImplementation();
+		impl->SetMessageOnResult(NULL, 0); //no result from an aborted discovery
+		impl->StopAsyncFind();
+	} catch (const CUPnPImpl::UPnPError&) {
+		//ignore
+	} catch (CException *ex) {
+		ex->Delete();
+	}
+	StartUPnP(true);
+}
+
+// Applies the TCP and UDP ports stored in the preferences without a restart.
+// Connections to other clients are independent of the listening sockets and
+// stay open. If a port cannot be bound, the previous one is restored and false
+// is returned with a description in pstrError. When a port has actually
+// changed, server and Kad are reconnected so that they learn the new ports.
+bool CemuleDlg::ApplyPortChange(CString *pstrError)
+{
+	const uint16 nOldTCPPort = theApp.listensocket->GetConnectedPort();
+	const uint16 nOldUDPPort = theApp.clientudp->GetConnectedPort();
+	const bool bTCPChange = (thePrefs.GetPort() != nOldTCPPort);
+	const bool bUDPChange = (thePrefs.GetUDPPort() != nOldUDPPort);
+	if (!bTCPChange && !bUDPChange)
+		return true;
+
+	CString strError;
+	if (bTCPChange && !theApp.listensocket->Rebind()) {
+		strError.Format(GetResString(IDS_MAIN_SOCKETERROR), thePrefs.GetPort());
+		if (nOldTCPPort != 0) {
+			thePrefs.port = nOldTCPPort;
+			if (!theApp.listensocket->Rebind())
+				LogError(LOG_STATUSBAR, GetResString(IDS_MAIN_SOCKETERROR), nOldTCPPort);
+		}
+	}
+	if (bUDPChange && !theApp.clientudp->Rebind()) {
+		if (!strError.IsEmpty())
+			strError += _T('\n');
+		strError.AppendFormat(GetResString(IDS_MAIN_SOCKETERROR), thePrefs.GetUDPPort());
+		if (nOldUDPPort != 0) {
+			thePrefs.udpport = nOldUDPPort;
+			if (!theApp.clientudp->Rebind())
+				LogError(LOG_STATUSBAR, GetResString(IDS_MAIN_SOCKETERROR), nOldUDPPort);
+		}
+	}
+	if (!strError.IsEmpty()) {
+		LogError(LOG_STATUSBAR, _T("%s"), (LPCTSTR)strError);
+		if (pstrError)
+			*pstrError = strError;
+	}
+
+	if (theApp.listensocket->GetConnectedPort() != nOldTCPPort || theApp.clientudp->GetConnectedPort() != nOldUDPPort) {
+		AddLogLine(true, _T("Ports changed without restart: TCP %u, UDP %u"), theApp.listensocket->GetConnectedPort(), theApp.clientudp->GetConnectedPort());
+		theApp.OpenFirewallPorts();
+
+		// server and Kad must see the new ports: log in again and redo the firewall checks
+		const bool bReconnect = theApp.IsRunning()
+			&& (theApp.serverconnect->IsConnected() || theApp.serverconnect->IsConnecting() || Kademlia::CKademlia::IsRunning());
+		if (bReconnect)
+			CloseConnection();
+		RestartUPnP();
+		if (theApp.IsRunning() && theApp.sharedfiles)
+			theApp.sharedfiles->ClearKadSourcePublishInfo(); //republish sources with the new ports
+		if (bReconnect) {
+			m_bConnectRequestDelayedForUPnP = false; //wait for the new UPnP mapping, if any
+			StartConnection();
+		}
+	}
+	if (theApp.IsRunning())
+		ShowConnectionState();
+	return strError.IsEmpty();
 }
 
 void CemuleDlg::RefreshUPnP(bool bRequestAnswer)

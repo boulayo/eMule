@@ -1882,20 +1882,29 @@ CListenSocket::~CListenSocket()
 	KillAllSockets();
 }
 
+// Moves the listening socket to the TCP port stored in the preferences.
+// Connections that were already accepted or opened are independent sockets and
+// are left untouched, so running transfers are not interrupted.
+// Returns true if the socket is listening on the configured port.
 bool CListenSocket::Rebind()
 {
-	if (thePrefs.GetPort() == m_port)
-		return false;
+	if (m_port != 0 && m_port == thePrefs.GetPort() && GetSocketHandle() != INVALID_SOCKET)
+		return true;
 
 	Close();
-	KillAllSockets();
+	m_port = 0;
+	m_nPendingConnections = 0; //pending accepts belonged to the closed socket
 
-	return StartListening();
+	if (StartListening())
+		return true;
+	Close(); //Create may have succeeded while Listen failed
+	return false;
 }
 
 bool CListenSocket::StartListening()
 {
 	bListening = true;
+	m_port = 0; //set again only when listening
 
 	// Creating the socket with SO_REUSEADDR may solve LowID issues if emule was restarted
 	// quickly or started after a crash, but(!) it will also create another problem. If the

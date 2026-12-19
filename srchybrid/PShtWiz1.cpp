@@ -331,13 +331,11 @@ uint16 CPPgWiz1Ports::GetUDPPort()
 
 void CPPgWiz1Ports::OnPortChange()
 {
-	bool bEnable = (theApp.IsPortchangeAllowed()
-		&&
-		(  theApp.listensocket->GetConnectedPort() != GetTCPPort()
+	bool bEnable = (  theApp.listensocket->GetConnectedPort() != GetTCPPort()
 		|| theApp.listensocket->GetConnectedPort() == 0
 		|| theApp.clientudp->GetConnectedPort() != GetUDPPort()
 		|| theApp.clientudp->GetConnectedPort() == 0
-		));
+		);
 
 	GetDlgItem(IDC_STARTTEST)->EnableWindow(bEnable);
 }
@@ -414,17 +412,15 @@ void CPPgWiz1Ports::OnStartConTest()
 	uint16 udp = GetUDPPort();
 
 	if (tcp != theApp.listensocket->GetConnectedPort() || udp != theApp.clientudp->GetConnectedPort()) {
-		if (!theApp.IsPortchangeAllowed()) {
-			LocMessageBox(IDS_NOPORTCHANGEPOSSIBLE, MB_OK, 0);
-			return;
-		}
-
 		// set new ports
 		thePrefs.port = tcp;
 		thePrefs.udpport = udp;
 
-		theApp.listensocket->Rebind();
-		theApp.clientudp->Rebind();
+		CString strError;
+		if (!theApp.emuledlg->ApplyPortChange(&strError)) {
+			AfxMessageBox(strError, MB_ICONSTOP | MB_OK);
+			return;
+		}
 	}
 
 	TriggerPortTest(tcp, udp);
@@ -806,11 +802,10 @@ BOOL FirstTimeWizard()
 
 	if (sheet.DoModal() == IDCANCEL) {
 
-		// restore port settings?
+		// restore port settings, they may have been applied by the port test
 		thePrefs.port = oldtcpport;
 		thePrefs.udpport = oldudpport;
-		theApp.listensocket->Rebind();
-		theApp.clientudp->Rebind();
+		theApp.emuledlg->ApplyPortChange();
 
 		return FALSE;
 	}
@@ -841,12 +836,11 @@ BOOL FirstTimeWizard()
 		thePrefs.port = thePrefs.GetRandomTCPPort();
 	if (thePrefs.udpport == 0 + 10)
 		thePrefs.udpport = thePrefs.GetRandomUDPPort();
-	if ((thePrefs.port != theApp.listensocket->GetConnectedPort()) || (thePrefs.udpport != theApp.clientudp->GetConnectedPort()))
-		if (theApp.IsPortchangeAllowed()) {
-			theApp.listensocket->Rebind();
-			theApp.clientudp->Rebind();
-		} else
-			LocMessageBox(IDS_NOPORTCHANGEPOSSIBLE, MB_OK, 0);
+	if ((thePrefs.port != theApp.listensocket->GetConnectedPort()) || (thePrefs.udpport != theApp.clientudp->GetConnectedPort())) {
+		CString strError;
+		if (!theApp.emuledlg->ApplyPortChange(&strError))
+			AfxMessageBox(strError, MB_ICONSTOP | MB_OK);
+	}
 
 	return TRUE;
 }

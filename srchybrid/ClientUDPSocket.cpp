@@ -538,10 +538,19 @@ bool CClientUDPSocket::Create()
 	return true;
 }
 
+// Moves the UDP socket to the port stored in the preferences (0 disables it).
+// Queued control packets are kept and will be sent from the new socket.
+// Returns true if the socket is bound to the configured port.
 bool CClientUDPSocket::Rebind()
 {
-	if (thePrefs.GetUDPPort() == m_port)
-		return false;
+	if (thePrefs.GetUDPPort() == m_port && (m_port == 0 || m_hSocket != INVALID_SOCKET))
+		return true;
+
+	// SendControlData() runs in the upload bandwidth throttler thread and uses
+	// the socket handle while holding sendLocker
+	CSingleLock lockSend(&sendLocker, TRUE);
 	Close();
+	m_port = 0;
+	m_bWouldBlock = false;
 	return Create();
 }
