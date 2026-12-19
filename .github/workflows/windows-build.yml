@@ -94,8 +94,12 @@ jobs:
 
       - name: Build ResizableLib
         run: |
+          set -euo pipefail
+          # the x64 configurations write to $(SolutionDir)$(Platform)\$(Configuration)
           MSBuild.exe ResizableLib/ResizableLib.vcxproj $MSBUILD_OPTS "-p:Configuration=Release Static Unicode" \
-            "-p:OutDir=$GITHUB_WORKSPACE\\ResizableLib\\x64\\Release\\" "-flp:logfile=logs/resizablelib.log;errorsonly"
+            "-p:SolutionDir=$GITHUB_WORKSPACE\\ResizableLib\\" "-flp:logfile=logs/resizablelib.log;errorsonly"
+          mkdir -p ResizableLib/x64/Release
+          cp "ResizableLib/x64/Release Static Unicode/ResizableLib.lib" ResizableLib/x64/Release/
 
       - name: Build zlib
         run: |
