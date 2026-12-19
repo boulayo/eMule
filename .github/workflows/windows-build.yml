@@ -1,0 +1,148 @@
+name: Windows build
+
+# Builds eMule (Release, x64) together with the third-party libraries listed
+# in the readme of the 0.72a source package:
+#   Crypto++ 8.9, id3lib, Mbed TLS 4.2.0, miniupnpc 2.3.3, ResizableLib 1.5.3, zlib 1.3.2
+# The libraries are placed next to srchybrid, where emule.vcxproj expects them.
+# The official build uses the v141_xp toolset; this build uses v143 (VS 2022),
+# so the resulting binary needs Windows 7 or later.
+
+on:
+  push:
+    branches: [hot-port-change]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Release x64
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      MSYS_NO_PATHCONV: 1
+      MSBUILD_OPTS: -p:Platform=x64 -p:PlatformToolset=v143 -p:WindowsTargetPlatformVersion=10.0 -m -nologo -clp:ErrorsOnly;Summary
+      CMAKE_OPTS: -G "Visual Studio 17 2022" -A x64 -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up the MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Fetch third-party libraries
+        run: |
+          set -euo pipefail
+          mkdir -p logs build
+          git clone -q --depth 1 -b CRYPTOPP_8_9_0 https://github.com/weidai11/cryptopp.git cryptopp
+          git clone -q --depth 1 -b v3.9.1 https://github.com/irwir/id3lib.git id3lib
+          git clone -q --depth 1 -b miniupnpc_2_3_3 https://github.com/miniupnp/miniupnp.git build/miniupnp-src
+          mv build/miniupnp-src/miniupnpc miniupnpc
+          git clone -q --depth 1 -b v1.5.3 https://github.com/ppescher/resizablelib.git build/resizablelib-src
+          mv build/resizablelib-src/ResizableLib ResizableLib
+          git clone -q --depth 1 -b v1.3.2 https://github.com/madler/zlib.git zlib
+          curl -sSfL -o build/mbedtls.tar.bz2 https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.2.0/mbedtls-4.2.0.tar.bz2
+          # symbolic links occur only in examples and cannot always be created on Windows
+          python -c "import tarfile; t = tarfile.open('build/mbedtls.tar.bz2'); t.extractall('build', [m for m in t.getmembers() if not (m.issym() or m.islnk())])"
+          # merge into the existing folder, keeping eMule's threading_alt.h
+          cp -rn build/mbedtls-4.2.0/. mbedtls/
+
+      - name: Configure Mbed TLS for eMule
+        run: |
+          set -euo pipefail
+          cfg=mbedtls/tf-psa-crypto/include/psa/crypto_config.h
+          sed -i -E 's|^//(#define MBEDTLS_THREADING_(C|ALT))[[:space:]]*$|\1|' "$cfg"
+          test "$(grep -cE '^#define MBEDTLS_THREADING_(C|ALT)$' "$cfg")" = 2
+
+      - name: Build Crypto++
+        run: |
+          msbuild cryptopp/cryptlib.vcxproj $MSBUILD_OPTS -p:Configuration=Release \
+            "-p:OutDir=$GITHUB_WORKSPACE\\cryptopp\\x64\\Release\\" "-flp:logfile=logs/cryptopp.log;errorsonly"
+
+      - name: Build id3lib
+        run: |
+          cp id3lib/config.h.win32 id3lib/config.h
+          cp id3lib/include/id3/config.h.win32 id3lib/include/id3/config.h
+          msbuild id3lib/libprj/id3lib.vcxproj $MSBUILD_OPTS -p:Configuration=Release "-flp:logfile=logs/id3lib.log;errorsonly"
+
+      - name: Build ResizableLib
+        run: |
+          msbuild ResizableLib/ResizableLib.vcxproj $MSBUILD_OPTS "-p:Configuration=Release Static Unicode" \
+            "-p:OutDir=$GITHUB_WORKSPACE\\ResizableLib\\x64\\Release\\" "-flp:logfile=logs/resizablelib.log;errorsonly"
+
+      - name: Build zlib
+        run: |
+          set -euo pipefail
+          cd zlib
+          cl -nologo -c -O2 -MT -DNDEBUG -D_CRT_SECURE_NO_DEPRECATE adler32.c compress.c crc32.c deflate.c gzclose.c gzlib.c gzread.c gzwrite.c infback.c inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c 2>&1 | tee ../logs/zlib.log
+          mkdir -p contrib/vstudio/vc/x64/Release
+          lib -nologo -OUT:contrib/vstudio/vc/x64/Release/zlib.lib *.obj
+
+      - name: Build miniupnpc
+        run: |
+          set -euo pipefail
+          eval cmake -S miniupnpc -B build/miniupnpc $CMAKE_OPTS -DUPNPC_BUILD_STATIC=ON -DUPNPC_BUILD_SHARED=OFF \
+            -DUPNPC_BUILD_TESTS=OFF -DUPNPC_BUILD_SAMPLE=OFF 2>&1 | tee logs/miniupnpc.log
+          cmake --build build/miniupnpc --config Release 2>&1 | tee -a logs/miniupnpc.log
+          mkdir -p miniupnpc/msvc/x64/Release
+          cp "$(find build/miniupnpc -path '*Release*' -name '*miniupnpc*.lib' | head -n 1)" miniupnpc/msvc/x64/Release/miniupnpc.lib
+
+      - name: Build Mbed TLS
+        run: |
+          set -euo pipefail
+          eval cmake -S mbedtls -B build/mbedtls $CMAKE_OPTS -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF \
+            -DMBEDTLS_FATAL_WARNINGS=OFF -DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF 2>&1 | tee logs/mbedtls.log
+          cmake --build build/mbedtls --config Release 2>&1 | tee -a logs/mbedtls.log
+          out=mbedtls/visualc/vs2017/x64/Release
+          mkdir -p "$out"
+          find build/mbedtls -path '*Release*' -name '*.lib' -exec cp {} "$out/" \;
+          ls -l "$out"
+          # Mbed TLS 4.x is split into several libraries; emule.vcxproj links only mbedtls.lib
+          {
+            echo '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemDefinitionGroup><Link>'
+            printf '<AdditionalDependencies>%%(AdditionalDependencies)'
+            for f in "$out"/*.lib; do
+              [ "$(basename "$f")" = mbedtls.lib ] || printf ';%s' "$GITHUB_WORKSPACE\\${f//\//\\}"
+            done
+            echo ';bcrypt.lib</AdditionalDependencies></Link></ItemDefinitionGroup></Project>'
+          } > build/mbedtls-libs.props
+          cat build/mbedtls-libs.props
+
+      - name: Build eMule
+        run: |
+          msbuild srchybrid/emule.vcxproj $MSBUILD_OPTS -p:Configuration=Release \
+            "-p:ForceImportAfterCppTargets=$GITHUB_WORKSPACE\\build\\mbedtls-libs.props" "-flp:logfile=logs/emule.log;errorsonly"
+
+      - name: Report errors
+        if: failure()
+        run: |
+          # turn the first error lines into annotations, readable without downloading the logs
+          grep -hiE '(fatal )?error [A-Z]*[0-9]+|error MSB|CMake Error|fatal:' logs/*.log 2>/dev/null | sort -u | head -n 60 > build/errors.txt || true
+          [ -s build/errors.txt ] || echo "no error lines found in logs" > build/errors.txt
+          split -l 15 build/errors.txt build/errors-part-
+          for part in build/errors-part-*; do
+            msg=$(sed -e 's/%/%25/g' -e 's/\r//g' "$part" | awk 'BEGIN{ORS="%0A"} {print}')
+            echo "::error title=Build errors::$msg"
+          done
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: logs/
+
+      - name: Upload eMule
+        uses: actions/upload-artifact@v4
+        with:
+          name: emule-x64-release
+          path: |
+            srchybrid/x64/Release/emule.exe
+            srchybrid/x64/Release/emule.pdb
