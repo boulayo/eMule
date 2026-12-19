@@ -87,7 +87,6 @@ jobs:
       - name: Build id3lib
         run: |
           cp id3lib/config.h.win32 id3lib/config.h
-          cp id3lib/include/id3/config.h.win32 id3lib/include/id3/config.h
           MSBuild.exe id3lib/libprj/id3lib.vcxproj $MSBUILD_OPTS -p:Configuration=Release "-flp:logfile=logs/id3lib.log;errorsonly"
 
       - name: Build ResizableLib
