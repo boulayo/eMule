@@ -43,6 +43,15 @@ jobs:
         with:
           arch: x64
 
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Show tools
+        run: |
+          msg=""
+          for t in MSBuild.exe cl.exe lib.exe cmake python; do msg="$msg$t=$(command -v "$t" || echo missing)%0A"; done
+          echo "::notice title=Tools::$msg"
+
       - name: Fetch third-party libraries
         run: |
           set -euo pipefail
@@ -72,27 +81,27 @@ jobs:
 
       - name: Build Crypto++
         run: |
-          msbuild cryptopp/cryptlib.vcxproj $MSBUILD_OPTS -p:Configuration=Release \
+          MSBuild.exe cryptopp/cryptlib.vcxproj $MSBUILD_OPTS -p:Configuration=Release \
             "-p:OutDir=$GITHUB_WORKSPACE\\cryptopp\\x64\\Release\\" "-flp:logfile=logs/cryptopp.log;errorsonly"
 
       - name: Build id3lib
         run: |
           cp id3lib/config.h.win32 id3lib/config.h
           cp id3lib/include/id3/config.h.win32 id3lib/include/id3/config.h
-          msbuild id3lib/libprj/id3lib.vcxproj $MSBUILD_OPTS -p:Configuration=Release "-flp:logfile=logs/id3lib.log;errorsonly"
+          MSBuild.exe id3lib/libprj/id3lib.vcxproj $MSBUILD_OPTS -p:Configuration=Release "-flp:logfile=logs/id3lib.log;errorsonly"
 
       - name: Build ResizableLib
         run: |
-          msbuild ResizableLib/ResizableLib.vcxproj $MSBUILD_OPTS "-p:Configuration=Release Static Unicode" \
+          MSBuild.exe ResizableLib/ResizableLib.vcxproj $MSBUILD_OPTS "-p:Configuration=Release Static Unicode" \
             "-p:OutDir=$GITHUB_WORKSPACE\\ResizableLib\\x64\\Release\\" "-flp:logfile=logs/resizablelib.log;errorsonly"
 
       - name: Build zlib
         run: |
           set -euo pipefail
           cd zlib
-          cl -nologo -c -O2 -MT -DNDEBUG -D_CRT_SECURE_NO_DEPRECATE adler32.c compress.c crc32.c deflate.c gzclose.c gzlib.c gzread.c gzwrite.c infback.c inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c 2>&1 | tee ../logs/zlib.log
+          cl.exe -nologo -c -O2 -MT -DNDEBUG -D_CRT_SECURE_NO_DEPRECATE adler32.c compress.c crc32.c deflate.c gzclose.c gzlib.c gzread.c gzwrite.c infback.c inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c 2>&1 | tee ../logs/zlib.log
           mkdir -p contrib/vstudio/vc/x64/Release
-          lib -nologo -OUT:contrib/vstudio/vc/x64/Release/zlib.lib *.obj
+          lib.exe -nologo -OUT:contrib/vstudio/vc/x64/Release/zlib.lib *.obj
 
       - name: Build miniupnpc
         run: |
@@ -126,7 +135,7 @@ jobs:
 
       - name: Build eMule
         run: |
-          msbuild srchybrid/emule.vcxproj $MSBUILD_OPTS -p:Configuration=Release \
+          MSBuild.exe srchybrid/emule.vcxproj $MSBUILD_OPTS -p:Configuration=Release \
             "-p:ForceImportAfterCppTargets=$GITHUB_WORKSPACE\\build\\mbedtls-libs.props" "-flp:logfile=logs/emule.log;errorsonly"
 
       - name: Report errors
