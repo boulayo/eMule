@@ -80,9 +80,28 @@ protected:
 };
 
 
+// Listening socket of the previous TCP port, kept open for a while after a port
+// change so that peers which still know the old port can connect.
+class COldPortListenSocket : public CAsyncSocketEx
+{
+public:
+	COldPortListenSocket(uint16 nPort, DWORD dwLifetime);
+	uint16	GetPort() const						{ return m_nPort; }
+	bool	IsExpired() const					{ return ::GetTickCount() - m_dwStart >= m_dwLifetime; }
+
+protected:
+	virtual void OnAccept(int nErrorCode);
+
+private:
+	DWORD	m_dwStart;
+	DWORD	m_dwLifetime;
+	uint16	m_nPort;
+};
+
 class CListenSocket : public CAsyncSocketEx
 {
 	friend class CClientReqSocket;
+	friend class COldPortListenSocket;
 
 public:
 	CListenSocket();
@@ -113,11 +132,18 @@ public:
 	float	GetAverageConnections() const		{ return averageconnections; }
 	uint32	GetActiveConnections() const		{ return activeconnections; }
 	uint16	GetConnectedPort() const			{ return m_port; }
+	uint16	GetOldPort() const					{ return m_pOldPortSocket ? m_pOldPortSocket->GetPort() : 0; }
 	uint32	GetTotalHalfCon() const				{ return m_nHalfOpen; }
 	uint32	GetTotalComp() const				{ return m_nComp; }
 
 private:
+	bool	AttachListener(SOCKET hSocket, uint16 nPort);
+	void	KeepOldPortSocket(SOCKET hSocket, uint16 nPort);
+	void	CloseOldPortSocket();
+	void	AcceptFromOldPort(COldPortListenSocket &rListener);
+
 	bool bListening;
+	COldPortListenSocket *m_pOldPortSocket;
 	CTypedPtrList<CPtrList, CClientReqSocket*> socket_list;
 	uint16	m_OpenSocketsInterval;
 	uint32	maxconnectionreached;

@@ -1862,6 +1862,7 @@ bool CListenSocket::SendPortTestReply(char result, bool disconnect)
 
 CListenSocket::CListenSocket()
 	: bListening()
+	, m_pOldPortSocket()
 	, m_OpenSocketsInterval()
 	, maxconnectionreached()
 	, m_ConnectionStates()
@@ -1878,26 +1879,125 @@ CListenSocket::CListenSocket()
 
 CListenSocket::~CListenSocket()
 {
+	CloseOldPortSocket();
 	CListenSocket::Close();
 	KillAllSockets();
 }
 
+// how long the listening socket of the previous TCP port stays open after a port change
+#define OLDPORT_LISTEN_TIME		MIN2MS(60)
+
+COldPortListenSocket::COldPortListenSocket(uint16 nPort, DWORD dwLifetime)
+	: m_dwStart(::GetTickCount())
+	, m_dwLifetime(dwLifetime)
+	, m_nPort(nPort)
+{
+}
+
+void COldPortListenSocket::OnAccept(int nErrorCode)
+{
+	if (!nErrorCode)
+		theApp.listensocket->AcceptFromOldPort(*this);
+}
+
+// Takes over an open listening socket
+bool CListenSocket::AttachListener(SOCKET hSocket, uint16 nPort)
+{
+	if (!Attach(hSocket, FD_ACCEPT)) {
+		Close(); //closes hSocket if it was attached
+		return false;
+	}
+	SetFamily(AF_INET);
+	bListening = true;
+	m_nPendingConnections = 0;
+	m_port = nPort;
+	return true;
+}
+
+// Keeps the listening socket of the previous port open for OLDPORT_LISTEN_TIME
+void CListenSocket::KeepOldPortSocket(SOCKET hSocket, uint16 nPort)
+{
+	if (hSocket == INVALID_SOCKET)
+		return;
+	CloseOldPortSocket(); //only the last previous port is kept
+	m_pOldPortSocket = new COldPortListenSocket(nPort, OLDPORT_LISTEN_TIME);
+	if (m_pOldPortSocket->Attach(hSocket, FD_ACCEPT)) {
+		m_pOldPortSocket->SetFamily(AF_INET);
+		AddLogLine(false, _T("Previous TCP port %u stays open for %u minutes"), nPort, (UINT)(OLDPORT_LISTEN_TIME / MIN2MS(1)));
+	} else
+		CloseOldPortSocket(); //the destructor closes hSocket
+}
+
+void CListenSocket::CloseOldPortSocket()
+{
+	delete m_pOldPortSocket; //closes the socket
+	m_pOldPortSocket = NULL;
+}
+
+// Accepts one connection on the previous port; FD_ACCEPT is posted again while
+// more connections are waiting
+void CListenSocket::AcceptFromOldPort(COldPortListenSocket &rListener)
+{
+	CClientReqSocket *newsocket = new CClientReqSocket;
+	SOCKADDR_IN SockAddr = {};
+	int iSockAddrLen = (int)sizeof SockAddr;
+	if (!rListener.Accept(*newsocket, (LPSOCKADDR)&SockAddr, &iSockAddrLen)) {
+		newsocket->Safe_Delete();
+		return;
+	}
+	if (TooManySockets(true)) {
+		newsocket->Safe_Delete();
+		return;
+	}
+	if (theApp.ipfilter->IsFiltered(SockAddr.sin_addr.s_addr)) {
+		if (thePrefs.GetLogFilteredIPs())
+			AddDebugLogLine(false, _T("Rejecting connection attempt (IP=%s) - IP filter (%s)"), (LPCTSTR)ipstr(SockAddr.sin_addr.s_addr), (LPCTSTR)theApp.ipfilter->GetLastHit());
+		newsocket->Safe_Delete();
+		++theStats.filteredclients;
+		return;
+	}
+	if (theApp.clientlist->IsBannedClient(SockAddr.sin_addr.s_addr)) {
+		newsocket->Safe_Delete();
+		return;
+	}
+	AddConnection();
+	newsocket->AsyncSelect(FD_WRITE | FD_READ | FD_CLOSE);
+}
+
 // Moves the listening socket to the TCP port stored in the preferences.
 // Connections that were already accepted or opened are independent sockets and
-// are left untouched, so running transfers are not interrupted.
-// Returns true if the socket is listening on the configured port.
+// are left untouched, so running transfers are not interrupted. The socket of
+// the previous port keeps accepting connections for OLDPORT_LISTEN_TIME.
+// Returns true if the socket is listening on the configured port; on failure
+// the previous socket, if any, stays the listening socket.
 bool CListenSocket::Rebind()
 {
-	if (m_port != 0 && m_port == thePrefs.GetPort() && GetSocketHandle() != INVALID_SOCKET)
+	const uint16 nNewPort = thePrefs.GetPort();
+	if (m_port != 0 && m_port == nNewPort && GetSocketHandle() != INVALID_SOCKET)
 		return true;
 
+	const uint16 nCurPort = m_port;
+	const SOCKET hCur = (nCurPort != 0 && GetSocketHandle() != INVALID_SOCKET) ? Detach() : INVALID_SOCKET;
 	Close();
 	m_port = 0;
-	m_nPendingConnections = 0; //pending accepts belonged to the closed socket
+	m_nPendingConnections = 0; //pending accepts belong to the socket of the previous port
 
-	if (StartListening())
+	if (m_pOldPortSocket != NULL && m_pOldPortSocket->GetPort() == nNewPort) {
+		// back to the previous port: its socket is still open, take it over
+		const SOCKET hOld = m_pOldPortSocket->Detach();
+		CloseOldPortSocket();
+		if (AttachListener(hOld, nNewPort)) {
+			KeepOldPortSocket(hCur, nCurPort);
+			return true;
+		}
+	} else if (StartListening()) {
+		KeepOldPortSocket(hCur, nCurPort);
 		return true;
+	}
+
 	Close(); //Create may have succeeded while Listen failed
+	if (hCur != INVALID_SOCKET)
+		AttachListener(hCur, nCurPort);
 	return false;
 }
 
@@ -2126,6 +2226,11 @@ void CListenSocket::OnAccept(int nErrorCode)
 
 void CListenSocket::Process()
 {
+	if (m_pOldPortSocket != NULL && m_pOldPortSocket->IsExpired()) {
+		AddLogLine(false, _T("Previous TCP port %u closed"), m_pOldPortSocket->GetPort());
+		CloseOldPortSocket();
+	}
+
 	m_OpenSocketsInterval = 0;
 	for (POSITION pos = socket_list.GetHeadPosition(); pos != NULL;) {
 		CClientReqSocket *cur_sock = socket_list.GetNext(pos);
