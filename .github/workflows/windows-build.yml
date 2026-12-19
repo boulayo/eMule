@@ -87,6 +87,9 @@ jobs:
       - name: Build id3lib
         run: |
           cp id3lib/config.h.win32 id3lib/config.h
+          # id3lib looks for the zlib headers in its own zlib folder
+          mkdir -p id3lib/zlib
+          cp zlib/zlib.h zlib/zconf.h id3lib/zlib/
           MSBuild.exe id3lib/libprj/id3lib.vcxproj $MSBUILD_OPTS -p:Configuration=Release "-flp:logfile=logs/id3lib.log;errorsonly"
 
       - name: Build ResizableLib
