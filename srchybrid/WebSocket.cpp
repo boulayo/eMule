@@ -487,6 +487,68 @@ UINT AFX_CDECL WebSocketListeningFunc(LPVOID pThis)
 	return 0;
 }
 
+// Mbed TLS opens files by narrow (ANSI) names only, so read them here to keep
+// Unicode paths working; a PEM buffer must include its terminating NUL.
+static void FreeTLSFile(unsigned char *&pBuf, size_t &uLen);
+
+static int LoadTLSFile(LPCTSTR pszPath, unsigned char *&pBuf, size_t &uLen, int iIOError)
+{
+	pBuf = NULL;
+	uLen = 0;
+	CFile file;
+	if (!file.Open(pszPath, CFile::modeRead | CFile::shareDenyWrite | CFile::typeBinary))
+		return iIOError;
+	try {
+		const ULONGLONG ullSize = file.GetLength();
+		if (ullSize == 0 || ullSize > 1024 * 1024)
+			return iIOError;
+		uLen = (size_t)ullSize;
+		pBuf = new unsigned char[uLen + 1];
+		if (file.Read(pBuf, (UINT)uLen) != (UINT)uLen)
+			AfxThrowFileException(CFileException::endOfFile);
+	} catch (CException *ex) {
+		ex->Delete();
+		FreeTLSFile(pBuf, uLen);
+		return iIOError;
+	}
+	pBuf[uLen] = '\0';
+	if (strstr((const char*)pBuf, "-----BEGIN ") != NULL)
+		++uLen;
+	return 0;
+}
+
+static void FreeTLSFile(unsigned char *&pBuf, size_t &uLen)
+{
+	if (pBuf != NULL) {
+		SecureZeroMemory(pBuf, uLen);
+		delete[] pBuf;
+		pBuf = NULL;
+	}
+	uLen = 0;
+}
+
+static int ParseCertificateFile(mbedtls_x509_crt *pCrt, LPCTSTR pszPath)
+{
+	unsigned char *pBuf;
+	size_t uLen;
+	int ret = LoadTLSFile(pszPath, pBuf, uLen, MBEDTLS_ERR_X509_FILE_IO_ERROR);
+	if (!ret)
+		ret = mbedtls_x509_crt_parse(pCrt, pBuf, uLen);
+	FreeTLSFile(pBuf, uLen);
+	return ret;
+}
+
+static int ParseKeyFile(mbedtls_pk_context *pKey, LPCTSTR pszPath)
+{
+	unsigned char *pBuf;
+	size_t uLen;
+	int ret = LoadTLSFile(pszPath, pBuf, uLen, MBEDTLS_ERR_PK_FILE_IO_ERROR);
+	if (!ret)
+		ret = mbedtls_pk_parse_key(pKey, pBuf, uLen, NULL, 0);
+	FreeTLSFile(pBuf, uLen);
+	return ret;
+}
+
 int StartSSL()
 {
 	if (!thePrefs.GetWebUseHttps())
@@ -500,9 +562,9 @@ int StartSSL()
 	mbedtls_ssl_ticket_init(&ticket_ctx);
 	int ret = (int)psa_crypto_init();
 	if (!ret) { // PSA_SUCCESS is 0
-		ret = mbedtls_x509_crt_parse_file(&srvcert, thePrefs.GetWebCertPath());
+		ret = ParseCertificateFile(&srvcert, thePrefs.GetWebCertPath());
 		if (!ret) {
-			ret = mbedtls_pk_parse_keyfile(&pkey, thePrefs.GetWebKeyPath(), NULL);
+			ret = ParseKeyFile(&pkey, thePrefs.GetWebKeyPath());
 			if (!ret) {
 				ret = mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
 				if (!ret) {
@@ -522,7 +584,9 @@ int StartSSL()
 		DebugLogError(_T("Web Interface start failed: %s"), (LPCTSTR)SSLerror(ret));
 	else {
 		unsigned char fingerprint[PSA_HASH_LENGTH(PSA_ALG_SHA_1)];
-		mbedtls_sha1(srvcert.raw.p, srvcert.raw.len, fingerprint);
+		size_t uHashLen;
+		if (psa_hash_compute(PSA_ALG_SHA_1, srvcert.raw.p, srvcert.raw.len, fingerprint, sizeof fingerprint, &uHashLen) != PSA_SUCCESS)
+			memset(fingerprint, 0, sizeof fingerprint);
 		DebugLog(_T("Loaded certificate: %s"), (LPCTSTR)GetCertHash(fingerprint, (int)(sizeof fingerprint)));
 	}
 	return ret;
